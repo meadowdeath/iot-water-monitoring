@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+websockets
+paho-mqtt
+sqlalchemy[asyncio]
+aiosqlite
+joblib
+pandas
+scikit-learn==1.6.1
