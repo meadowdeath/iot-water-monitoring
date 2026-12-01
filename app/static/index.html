@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Project Integrator | IoT Telemetry</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Mono&family=Manrope:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap" rel="stylesheet"><link rel="stylesheet" href="/static/css/styles.css"><script src="https://cdn.jsdelivr.net/npm/chart.js"></script></head>
+<body><header class="site-header"><a class="brand" href="#overview">AQUA<span>LINK</span></a><nav aria-label="Sensor sections"><a href="#overview">Overview</a><a href="#temperature">Temperature</a><a href="#turbidity">Turbidity</a><a href="#ultrasonic">Ultrasonic</a></nav><div class="connection-pill" id="ws-status"><span></span>WS // CONNECTING</div></header>
+<main>
+<section id="overview" class="screen overview-screen"><div class="section-kicker">PROJECT INTEGRATOR // ESP32 EDGE SYSTEM</div><div class="overview-heading"><div><h1>Three sensors.<br><em>One live system.</em></h1><p>MQTT telemetry, persistence, and bidirectional GPIO 2 control from a unified technical console.</p></div><div class="iot-visual" role="img" aria-label="ESP32 nucleus with SENSORS, MQTT, LIVE and CONTROL orbiting on fixed atom-like tracks">
+  <div class="iot-glow" aria-hidden="true"></div>
+  <svg class="atom-orbits" viewBox="0 0 420 340" aria-hidden="true">
+    <g class="atom-orbit" data-period="32" data-phase="0" data-direction="1">
+      <ellipse class="atom-track" cx="210" cy="170" rx="157" ry="59" data-angle="0" transform="rotate(0 210 170)"/>
+      <g class="atom-electron"><circle r="3.5"/></g>
+      <g class="atom-label"><rect x="-35" y="-10" width="70" height="20" rx="10"/><text text-anchor="middle" dy=".35em">SENSORS</text></g>
+    </g>
+    <g class="atom-orbit" data-period="38" data-phase="1.6" data-direction="-1">
+      <ellipse class="atom-track" cx="210" cy="170" rx="148" ry="56" data-angle="52" transform="rotate(52 210 170)"/>
+      <g class="atom-electron"><circle r="3.5"/></g>
+      <g class="atom-label"><rect x="-35" y="-10" width="70" height="20" rx="10"/><text text-anchor="middle" dy=".35em">MQTT</text></g>
+    </g>
+    <g class="atom-orbit" data-period="35" data-phase="3.2" data-direction="1">
+      <ellipse class="atom-track" cx="210" cy="170" rx="148" ry="56" data-angle="-52" transform="rotate(-52 210 170)"/>
+      <g class="atom-electron"><circle r="3.5"/></g>
+      <g class="atom-label"><rect x="-35" y="-10" width="70" height="20" rx="10"/><text text-anchor="middle" dy=".35em">LIVE</text></g>
+    </g>
+    <g class="atom-orbit" data-period="42" data-phase="4.8" data-direction="-1">
+      <ellipse class="atom-track" cx="210" cy="170" rx="126" ry="48" data-angle="90" transform="rotate(90 210 170)"/>
+      <g class="atom-electron"><circle r="3.5"/></g>
+      <g class="atom-label"><rect x="-35" y="-10" width="70" height="20" rx="10"/><text text-anchor="middle" dy=".35em">CONTROL</text></g>
+    </g>
+  </svg>
+  <img class="esp32-image" src="/static/resources/esp32.png" alt="">
+</div></div><div class="overview-grid"><article class="panel sensor-summary"><span>DS18B20 TEMPERATURE</span><strong id="overview-temperature">—</strong><small id="overview-temperature-status">WAITING FOR READING</small></article><article class="panel sensor-summary"><span>TURBIDITY</span><strong id="overview-turbidity-filtered">—</strong><small>FILTERED ADC <b id="overview-turbidity-raw">RAW —</b></small></article><article class="panel sensor-summary"><span>ULTRASONIC</span><strong id="overview-ultrasonic-distance">UNAVAILABLE</strong><small id="overview-ultrasonic-validity">SENSOR STATE PENDING</small></article><article class="panel metrics-panel"><span>COMMUNICATION</span><div><small>SEQ</small><b id="sequence-id">—</b><small>REL. LATENCY</small><b id="latency-ms">— ms</b><small>PACKET LOSS</small><b id="packet-loss">— %</b></div></article><article class="panel control-panel"><span>GPIO 2 // LED CONTROL</span><p id="led-state">LAST COMMAND: NONE</p><button id="led-on" class="primary">TURN LED ON</button><button id="led-off">TURN LED OFF</button></article></div><footer class="overview-footer"><span id="system-state">WAITING FOR TELEMETRY</span><span id="last-update">No packet received yet</span><span>MQTT → FASTAPI → SQLITE → WEBSOCKET</span></footer></section>
+<section id="temperature" class="screen sensor-screen"><div class="section-intro"><div><span class="section-kicker">SENSOR 01 // DIGITAL TEMPERATURE</span><h2>Temperature <em>monitoring.</em></h2><p>DS18B20 · GPIO 4 · OneWire · degrees Celsius</p></div><div class="large-reading"><span>TEMPERATURE °C</span><strong id="temperature-value">—</strong><small id="temperature-status">WAITING FOR READING</small></div></div><div class="chart-panel"><div class="chart-header"><div><span>LIVE SIGNAL</span><h3>Temperature (°C)</h3></div><small>LAST 50 PACKETS</small></div><div class="chart-wrap"><canvas id="temperature-chart"></canvas></div></div></section>
+<section id="turbidity" class="screen sensor-screen"><div class="section-intro"><div><span class="section-kicker">SENSOR 02 // ANALOG INPUT</span><h2>Turbidity <em>telemetry.</em></h2><p>GPIO 35 · displayed as ADC values until physical calibration is defined</p></div><div class="large-reading"><span>FILTERED ADC</span><strong id="turbidity-filtered">—</strong><small id="turbidity-raw">RAW —</small><br><small lang="es">Clasificación experimental (Random Forest)<br><output id="water-classification">Clasificación no disponible</output></small></div></div><div class="chart-panel"><div class="chart-header"><div><span>LIVE SIGNAL</span><h3>Raw and filtered ADC values</h3></div><small>LAST 50 PACKETS</small></div><div class="chart-wrap"><canvas id="turbidity-chart"></canvas></div></div></section>
+<section id="ultrasonic" class="screen sensor-screen ultrasonic-screen"><div class="section-intro"><div><span class="section-kicker">SENSOR 03 // TRIG / ECHO</span><h2>Ultrasonic <em>state.</em></h2><p>SR04M-2 · GPIO 17 trigger · GPIO 16 echo · centimeters</p></div><div class="large-reading"><span>DISTANCE CM</span><strong id="ultrasonic-distance">UNAVAILABLE</strong><small id="ultrasonic-validity">AWAITING VALID ECHO</small></div></div><div class="chart-panel"><div class="chart-header"><div><span>LIVE SIGNAL</span><h3>Distance readings (cm)</h3></div><small>LAST 50 PACKETS</small></div><div class="chart-wrap"><canvas id="ultrasonic-chart"></canvas></div></div></section>
+</main><script src="/static/js/app.js"></script></body></html>
