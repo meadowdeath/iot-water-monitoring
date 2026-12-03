@@ -88,3 +88,13 @@ class TelemetryClassificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.persisted_rows())
         self.estimator.predict.assert_not_called()
         self.broadcast.assert_not_awaited()
+
+    async def test_alert_error_preserves_persistence_and_broadcast(self):
+        observe = AsyncMock(side_effect=RuntimeError("alert storage failed"))
+        with patch.object(telemetry_service, "alert_service", Mock(observe=observe)), self.assertLogs(level="ERROR"):
+            await self.process_packet()
+        self.assertEqual(len(await self.persisted_rows()), 1)
+        self.broadcast.assert_awaited_once()
+        classification = self.broadcast.await_args.args[0]["classification"]
+        observe.assert_awaited_once_with("ESP32_EDGE_01", 7, 3500, 1600, 1605.5, classification)
+        self.assertEqual(classification["class_id"], 1)

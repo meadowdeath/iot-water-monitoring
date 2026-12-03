@@ -72,6 +72,51 @@ The turbidity panel displays the latest experimental estimate and clears it on d
 
 Training used one independent experimental session per class at a nominal 500 ms publication interval. Reported 100% accuracy came from temporally separated observations from those same sessions, so it does not establish generalization to independent samples. The readings are ADC counts without physical turbidity calibration. The estimate distinguishes experimental clean and turbid conditions and does not certify drinking-water safety.
 
+## Practice 6 · Telegram alerts
+
+The backend records a critical event after three consecutive valid **Agua turbia** predictions from the same ESP32. Five consecutive valid **Agua limpia** predictions record recovery and re-arm detection. An unavailable prediction breaks a streak. Telegram is off by default. When enabled, one alert is eligible per critical episode, with a five-minute per-device cooldown. Recovery is recorded in SQLite only.
+
+1. In Telegram, open the official [@BotFather](https://t.me/BotFather), use `/newbot`, and keep its token private. Open your bot and send `/start` or a new message.
+2. Install `requirements.txt`. With the backend and any other poller for this bot stopped, run `python -m scripts.telegram_setup` from the project root. It reads the token from the environment, the local `.env`, or a hidden prompt, validates it with `getMe`, and displays chat IDs from incoming messages. If no chat appears, send a new message and rerun. Prefer a private operator chat.
+3. Copy `.env.example` to `.env`. Enter the bot token and numeric chat ID, then set `TELEGRAM_ENABLED=true`. Restart after changes. Shell environment variables take precedence.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `TELEGRAM_ENABLED` | `false` | Enable outbound notifications with valid local configuration |
+| `TELEGRAM_BOT_TOKEN` | empty | BotFather token |
+| `TELEGRAM_CHAT_ID` | empty | Authorized numeric destination chat ID |
+| `ALERT_CRITICAL_CONFIRMATIONS` | `3` | Consecutive valid turbid predictions |
+| `ALERT_RECOVERY_CONFIRMATIONS` | `5` | Consecutive valid clean predictions |
+| `ALERT_COOLDOWN_SECONDS` | `300` | Minimum spacing between eligible events per device |
+| `TELEGRAM_REQUEST_TIMEOUT_SECONDS` | `5` | Whole-request deadline for sending and callback answers |
+| `TELEGRAM_MAX_RETRIES` | `3` | Additional attempts after retryable failures |
+| `TELEGRAM_ACK_ENABLED` | `false` | Add **Confirmar recepción** and poll for callbacks |
+
+Keep `.env` and other credentials out of Git. Startup validates the settings locally. Telegram remains disabled if required values are missing or malformed. Authentication failures and valid-looking chat IDs that Telegram rejects are recorded when a request runs. The single-process Uvicorn command in **Run manually** stays the same. Use one backend process and one poller per bot. Telegram requires only outbound HTTPS.
+
+### Verify alerts and timings
+
+1. Run `python -m unittest discover -s tests -v`. Alert tests use mock Telegram responses, an injected clock, and in-memory SQLite.
+2. With Mosquitto running independently and the ESP32 connected, start the backend using the command above. Verify that the dashboard and SQLite telemetry keep updating. Observe three consecutive valid turbid predictions, then maintain them. Expect one alert for the episode. Confirm the five clean predictions in the dashboard and check the recovery row. Repeat before and after the cooldown to compare suppressed and eligible events.
+3. In a SQLite viewer, run the query below against `project_integrator_iot.db`. Look at the event type, notification status, attempts, and failure category as well as the timestamps. Try the acknowledgment button from the authorized chat if enabled. Press it twice and confirm that the first acknowledgment remains recorded.
+4. For a failure-path check, stop the app, set `TELEGRAM_ENABLED=false`, restart, and confirm critical events are recorded with `disabled` while telemetry and LED commands still work. Automated tests cover rejected API calls, rate limits, and timeouts without sending messages.
+
+```sql
+SELECT event_id, device_id, event_type, notification_status, send_attempts,
+       failure_category, detected_at, confirmed_at, enqueued_at, processing_at,
+       accepted_at, telegram_message_id, recovered_at, acknowledged_at,
+       detection_latency_ms, queue_latency_ms, request_latency_ms,
+       acceptance_latency_ms, acknowledgment_latency_ms
+FROM alert_events
+ORDER BY confirmed_at DESC;
+```
+
+- **Detection latency** measures first qualifying classification to confirmation. **Queue latency** measures confirmation to the worker starting. **Request latency** measures the final HTTP attempt from request start to response, when a response exists.
+- **API acceptance latency** measures confirmation to successful `sendMessage` acceptance. It does not establish when or whether a phone displayed the notification.
+- **Operator acknowledgment latency** measures confirmation to receipt of the button callback at the backend. It includes delivery, human reaction time, and polling delay. New event timestamps use UTC. In-process intervals use a monotonic clock, with UTC used for acknowledgments received after a backend restart.
+
+Alert state and cooldown reset with the backend process. Pending sends are marked interrupted on shutdown or next startup and are not replayed. A full queue records a dropped event. Transient rejections can retry with backoff, while ambiguous timeouts are recorded without resending. The classifier identifies experimental turbidity and does not assess drinking-water safety.
+
 ## SR04M-2 status
 
 The SR04M-2 uses confirmed Trig/Echo operation: GPIO 17 is the trigger output and GPIO 16 is the echo input through a voltage divider. The firmware emits a ~20 µs trigger, times the echo with a timeout, and publishes valid readings as `ultrasonic.distance_cm` in centimeters.

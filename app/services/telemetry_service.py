@@ -7,10 +7,12 @@ from typing import Any
 from app.api.websocket import manager
 from app.database.database import async_session
 from app.database.models import LecturaIntegradorIoT
+from app.services.alert_service import AlertService
 from app.services.classification_service import classification_service
 from app.services.metrics_service import metrics
 
 logger = logging.getLogger(__name__)
+alert_service: AlertService | None = None
 
 
 def _number(value: Any, field_name: str) -> float:
@@ -102,6 +104,12 @@ async def process_telemetry(raw_payload: bytes) -> None:
             ))
             await session.commit()
         processed["classification"] = await classification_service.classify(turbidity_raw, turbidity_filtered)
+        if (alerts := alert_service) is not None:
+            try:
+                await alerts.observe(payload["node_id"], sequence_id, timestamp_ms, turbidity_raw,
+                                     turbidity_filtered, processed["classification"])
+            except Exception:
+                logger.exception("Alert evaluation failed for sequence_id=%d", sequence_id)
         await manager.broadcast(processed)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
         logger.warning("Ignoring invalid telemetry payload: %s", error)
