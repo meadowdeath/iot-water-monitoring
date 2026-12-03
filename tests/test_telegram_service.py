@@ -1,7 +1,7 @@
 import asyncio
 import json
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
@@ -28,7 +28,8 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
     def test_valid_environment_loads_custom_policy(self):
         env = {"TELEGRAM_ENABLED": "true", "TELEGRAM_BOT_TOKEN": "123:" + "A" * 32,
-               "TELEGRAM_CHAT_ID": "-123456", "ALERT_CRITICAL_CONFIRMATIONS": "2", "TELEGRAM_ACK_ENABLED": "true"}
+               "TELEGRAM_CHAT_ID": "-123456", "ALERT_CRITICAL_CONFIRMATIONS": "2", "TELEGRAM_ACK_ENABLED": "true",
+               "ALERT_COOLDOWN_SECONDS": "obsolete value"}
         with patch("app.core.config.load_dotenv"), patch.dict("os.environ", env, clear=True):
             settings = alert_settings_from_env()
         self.assertTrue(settings.telegram_enabled)
@@ -42,7 +43,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             payload = json.loads(request.content)
             self.assertEqual(payload["chat_id"], 42)
             self.assertEqual(payload["text"], "ALERTA IoT")
-            self.assertNotIn("parse_mode", payload)
+            self.assertEqual(payload["parse_mode"], "HTML")
             self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "ack:" + "a" * 32)
             return httpx.Response(200, json={"ok": True, "result": {"message_id": 7}})
 
@@ -96,7 +97,7 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
         service = self.client(handler)
         result = await service.send("event", "text", AsyncMock())
-        self.assertEqual((result.attempts, result.failure_category), (1, "timeout_ambiguous"))
+        self.assertEqual((result.attempts, result.failure_category), (1, "read_timeout"))
         self.assertIsNone(result.accepted_at)
 
     async def test_connection_errors_retry_only_to_limit(self):
@@ -122,6 +123,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             if method == "answerCallbackQuery":
                 return httpx.Response(200, json={"ok": True, "result": True})
             if payload["offset"] == 0:
+                self.assertEqual(payload["timeout"], 20)
+                self.assertEqual(request.extensions["timeout"], {
+                    "connect": 5, "read": 30, "write": 5, "pool": 5,
+                })
                 return httpx.Response(200, json={"ok": True, "result": [
                     {"update_id": 5, "callback_query": {
                         "id": "bad", "data": "ack:" + event_id,
@@ -148,3 +153,47 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+
+    async def test_idle_poll_backoff_throttling_conflict_and_send_independence(self):
+        responses = iter([None, httpx.ReadTimeout, httpx.ReadTimeout, httpx.ConnectTimeout, 409])
+
+        def handler(request):
+            if request.url.path.endswith("/sendMessage"):
+                return httpx.Response(200, json={"ok": True, "result": {"message_id": 7}})
+            result = next(responses)
+            if result is None:
+                return httpx.Response(200, json={"ok": True, "result": []})
+            if result == 409:
+                return httpx.Response(409, json={"ok": False})
+            raise result("private URL", request=request)
+
+        service = self.client(handler, ack_enabled=True)
+        service._sleep = AsyncMock()
+        with self.assertLogs(level="WARNING") as logs:
+            await service.poll_acknowledgments(AsyncMock())
+        self.assertEqual([call.args[0] for call in service._sleep.await_args_list], [2, 4, 8])
+        self.assertEqual(sum("category=read_timeout" in line for line in logs.output), 1)
+        self.assertTrue(any("category=connect_timeout" in line for line in logs.output))
+        self.assertTrue(any("HTTP 409" in line for line in logs.output))
+        self.assertFalse(any("private URL" in line or "test-token" in line for line in logs.output))
+        result = await service.send("b" * 32, "<b>Recuperación</b>", AsyncMock())
+        self.assertEqual(result.message_id, 7)
+
+    async def test_only_one_poller_per_bot_in_process(self):
+        started = asyncio.Event()
+
+        async def handler(_):
+            started.set()
+            await asyncio.Event().wait()
+
+        first, second = self.client(handler), self.client(Mock(side_effect=AssertionError("second poll")))
+        task = asyncio.create_task(first.poll_acknowledgments(AsyncMock()))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            with self.assertLogs(level="WARNING"):
+                await second.poll_acknowledgments(AsyncMock())
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertNotIn(first.settings.bot_token, TelegramService._polling_tokens)

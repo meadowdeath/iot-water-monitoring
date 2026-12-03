@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.config import AlertSettings
 from app.database.database import Base
 from app.database.models import AlertEvent
-from app.services.alert_service import AlertService
+from app.services.alert_service import AlertService, AlertState
 from app.services.telegram_service import SendResult
 
 
@@ -53,33 +53,61 @@ class AlertTests(unittest.IsolatedAsyncioTestCase):
     async def flush(self):
         await asyncio.wait_for(self.alerts._queue.join(), 2)
 
-    async def test_confirmation_recovery_cooldown_and_new_event(self):
+    async def test_baseline_and_each_confirmed_transition_without_cooldown(self):
         await self.start()
-        for seq in (1, 2):
-            await self.packet(seq)
-            self.assertEqual(await self.events(), [])
-        for seq in range(3, 7):
+        for seq in range(1, 5):
+            await self.packet(seq, 0)
+        self.assertIs(self.alerts._devices["ESP32"].state, AlertState.UNKNOWN)
+        await self.packet(5, 0)
+        self.assertIs(self.alerts._devices["ESP32"].state, AlertState.NORMAL)
+        await self.packet(6, 0)
+        await self.packet(7)
+        await self.packet(8)
+        self.assertEqual(await self.events(), [])
+        self.telegram.send.assert_not_awaited()
+        for seq in range(9, 12):
             await self.packet(seq)
         await self.flush()
         self.assertEqual(self.telegram.send.await_count, 1)
-        for seq in range(7, 11):
+        for seq in range(12, 16):
             await self.packet(seq, 0)
         self.assertEqual(len(await self.events()), 1)
-        await self.packet(11, 0)
-        for seq in range(12, 15):
-            await self.packet(seq)
-        for seq in range(15, 20):
+        for seq in range(16, 19):
             await self.packet(seq, 0)
-        self.tick += 300
-        for seq in range(20, 23):
+        for seq in range(19, 22):
             await self.packet(seq)
         await self.flush()
         events = await self.events()
-        self.assertEqual([row.notification_status for row in events],
-                         ["accepted", "not_requested", "cooldown", "not_requested", "accepted"])
+        self.assertEqual([row.notification_status for row in events], ["accepted"] * 3)
+        self.assertEqual([row.sequence_id for row in events], [9, 16, 21])
+        self.assertEqual([row.event_type for row in events], ["critical", "recovery", "critical"])
         self.assertEqual(events[0].recovered_at, events[1].confirmed_at)
         self.assertEqual(events[1].critical_event_id, events[0].event_id)
-        self.assertEqual(self.telegram.send.await_count, 2)
+        self.assertEqual(events[1].detection_latency_ms, 2000)
+        self.assertIsNotNone(events[1].acceptance_latency_ms)
+        messages = [call.args[1] for call in self.telegram.send.await_args_list]
+        self.assertIn("Agua limpia → Agua turbia", messages[0])
+        self.assertIn("CONDICIÓN NORMAL RESTABLECIDA", messages[1])
+        self.assertIn("Agua turbia → Agua limpia", messages[1])
+        self.assertIn("Agua limpia → Agua turbia", messages[2])
+
+    async def test_initial_turbid_notification_has_no_invented_previous_state(self):
+        await self.start()
+        for seq in (1, 2):
+            await self.packet(seq, device="<b> & ESP32")
+        self.assertEqual(await self.events(), [])
+        await self.packet(3, device="<b> & ESP32")
+        await self.flush()
+        event, = await self.events()
+        message = self.telegram.send.await_args.args[1]
+        self.assertEqual(event.confirmed_at, datetime(2026, 12, 2, 0, 0, 1, 500000, tzinfo=timezone.utc))
+        self.assertIn("<b>DETECCIÓN INICIAL DE TURBIDEZ</b>", message)
+        self.assertIn("&lt;b&gt; &amp; ESP32", message)
+        self.assertIn("<b>Turbidez filtrada:</b> 1605.5 ADC", message)
+        self.assertIn("<b>Fecha:</b> 01/12/2026", message)
+        self.assertIn("<b>Hora:</b> 18:00:01", message)
+        self.assertNotIn("Agua limpia", message)
+        self.assertNotIn(event.event_id, message)
 
     async def test_unavailable_interrupts_streaks_without_false_recovery(self):
         await self.start(telegram=False)
@@ -165,6 +193,16 @@ class AlertTests(unittest.IsolatedAsyncioTestCase):
         self.tick += 8
         self.assertTrue(await self.alerts._acknowledge(event.event_id, 42, 7))
         self.assertEqual((await self.events())[0].acknowledged_at, stored.acknowledged_at)
+        for seq in range(4, 9):
+            await self.packet(seq, 0)
+        await self.flush()
+        recovery = (await self.events())[1]
+        self.assertTrue(await self.alerts._acknowledge(recovery.event_id, 42, 7))
+        acknowledged = (await self.events())[1]
+        self.assertEqual(acknowledged.acknowledgment_latency_ms, 125)
+        self.tick += 2
+        self.assertTrue(await self.alerts._acknowledge(recovery.event_id, 42, 7))
+        self.assertEqual((await self.events())[1].acknowledged_at, acknowledged.acknowledged_at)
 
     async def test_shutdown_cancels_pending_notification_and_marks_interrupted(self):
         self.settings = replace(self.settings, critical_confirmations=1)

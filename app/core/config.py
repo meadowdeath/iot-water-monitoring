@@ -25,7 +25,6 @@ class AlertSettings:
     chat_id: int | None = field(default=None, repr=False)
     critical_confirmations: int = 3
     recovery_confirmations: int = 5
-    cooldown_seconds: int = 300
     request_timeout_seconds: int = 5
     max_retries: int = 3
     ack_enabled: bool = False
@@ -53,7 +52,6 @@ def alert_settings_from_env() -> AlertSettings:
         ack = flag("TELEGRAM_ACK_ENABLED")
         critical = integer("ALERT_CRITICAL_CONFIRMATIONS", 3, 1, 1000)
         recovery = integer("ALERT_RECOVERY_CONFIRMATIONS", 5, 1, 1000)
-        cooldown = integer("ALERT_COOLDOWN_SECONDS", 300, 0, 86400)
         timeout = integer("TELEGRAM_REQUEST_TIMEOUT_SECONDS", 5, 1, 60)
         retries = integer("TELEGRAM_MAX_RETRIES", 3, 0, 10)
     except (OSError, UnicodeError, ValueError):
@@ -67,4 +65,8 @@ def alert_settings_from_env() -> AlertSettings:
                     or chat_id is None or abs(chat_id) >= 2**52):
         logger.warning("Telegram disabled: missing or invalid bot token or numeric chat ID")
         enabled, token, chat_id = False, "", None
-    return AlertSettings(enabled, token, chat_id, critical, recovery, cooldown, timeout, retries, ack and enabled)
+    return AlertSettings(
+        telegram_enabled=enabled, bot_token=token, chat_id=chat_id,
+        critical_confirmations=critical, recovery_confirmations=recovery,
+        request_timeout_seconds=timeout, max_retries=retries, ack_enabled=ack and enabled,
+    )

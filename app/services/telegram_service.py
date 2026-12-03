@@ -12,6 +12,9 @@ from app.core.config import AlertSettings
 
 logger = logging.getLogger(__name__)
 MAX_INLINE_RETRY_DELAY = 30
+POLL_SECONDS = 20
+POLL_READ_MARGIN_SECONDS = 10
+POLL_WARNING_INTERVAL_SECONDS = 60
 
 
 class TelegramError(Exception):
@@ -35,6 +38,8 @@ class SendResult:
 
 
 class TelegramService:
+    _polling_tokens: set[str] = set()
+
     def __init__(self, settings: AlertSettings, *, transport=None,
                  clock=time.monotonic, utc_now=lambda: datetime.now(timezone.utc),
                  sleep=asyncio.sleep):
@@ -54,18 +59,29 @@ class TelegramService:
     async def close(self):
         await self._client.aclose()
 
-    async def _request(self, method: str, payload: dict, timeout: int | None = None) -> tuple[Any, float]:
-        timeout = timeout if timeout is not None else self.settings.request_timeout_seconds
+    async def _request(self, method: str, payload: dict, *, read_wait: int = 0) -> tuple[Any, float]:
+        timeout = self.settings.request_timeout_seconds
+        read_timeout = read_wait + max(timeout, POLL_READ_MARGIN_SECONDS) if read_wait else timeout
+        limits = httpx.Timeout(timeout, read=read_timeout)
+        deadline = read_timeout + 3 * timeout if read_wait else timeout
         start = self._clock()
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(deadline):
                 response = await self._client.post(
-                    f"/bot{self.settings.bot_token}/{method}", json=payload, timeout=timeout,
+                    f"/bot{self.settings.bot_token}/{method}", json=payload, timeout=limits,
                 )
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        except httpx.ConnectTimeout:
+            raise TelegramError("connect_timeout", retryable=True) from None
+        except httpx.PoolTimeout:
+            raise TelegramError("pool_timeout", retryable=True) from None
+        except httpx.ConnectError:
             raise TelegramError("connection_failure", retryable=True) from None
+        except httpx.ReadTimeout:
+            raise TelegramError("read_timeout") from None
+        except httpx.WriteTimeout:
+            raise TelegramError("write_timeout") from None
         except (httpx.TimeoutException, TimeoutError):
-            raise TelegramError("timeout_ambiguous") from None
+            raise TelegramError("request_timeout") from None
         except httpx.RequestError:
             raise TelegramError("network_ambiguous") from None
         latency = (self._clock() - start) * 1000
@@ -98,14 +114,14 @@ class TelegramService:
             category = "api_rejected" if data.get("ok") is False else "unexpected_response"
         raise TelegramError(category, request_latency_ms=latency)
 
-    async def call(self, method: str, payload: dict, *, timeout: int | None = None):
-        result, _ = await self._request(method, payload, timeout)
+    async def call(self, method: str, payload: dict, *, read_wait: int = 0):
+        result, _ = await self._request(method, payload, read_wait=read_wait)
         return result
 
     async def send(self, event_id: str, text: str, before_attempt: Callable[[int], Awaitable[None]]) -> SendResult:
         if self._clock() < self._send_not_before:
             return SendResult(0, failure_category="rate_limited")
-        payload = {"chat_id": self.settings.chat_id, "text": text}
+        payload = {"chat_id": self.settings.chat_id, "text": text, "parse_mode": "HTML"}
         if self.settings.ack_enabled:
             payload["reply_markup"] = {"inline_keyboard": [[
                 {"text": "Confirmar recepción", "callback_data": f"ack:{event_id}"}
@@ -150,12 +166,25 @@ class TelegramService:
         await self.call("answerCallbackQuery", {"callback_query_id": query_id, "text": text})
 
     async def poll_acknowledgments(self, acknowledge: Callable[[str, int, int], Awaitable[bool]]):
+        token = self.settings.bot_token
+        if token in self._polling_tokens:
+            logger.warning("Telegram acknowledgment poller already running for this bot in this process")
+            return
+        self._polling_tokens.add(token)
+        try:
+            await self._poll(acknowledge)
+        finally:
+            self._polling_tokens.discard(token)
+
+    async def _poll(self, acknowledge: Callable[[str, int, int], Awaitable[bool]]):
         offset = 0
+        failures = 0
+        last_warning: dict[str, float] = {}
         while True:
             try:
                 updates = await self.call("getUpdates", {
-                    "offset": offset, "timeout": 20, "allowed_updates": ["callback_query"],
-                }, timeout=20 + self.settings.request_timeout_seconds)
+                    "offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["callback_query"],
+                }, read_wait=POLL_SECONDS)
                 if not isinstance(updates, list):
                     raise TelegramError("unexpected_response")
                 for update in updates:
@@ -168,10 +197,26 @@ class TelegramService:
                         except TelegramError as error:
                             if error.category == "rate_limited":
                                 raise
-                            logger.warning("Telegram callback response failed category=%s", error.category)
+                            self._warn_poll(last_warning, "answerCallbackQuery", error.category)
                     offset = max(offset, update["update_id"] + 1)
+                if failures:
+                    logger.info("Telegram acknowledgment polling resumed")
+                    failures = 0
             except TelegramError as error:
-                logger.warning("Telegram acknowledgment poll failed category=%s", error.category)
-                if error.category in {"authorization", "poll_conflict", "invalid_chat_or_request"}:
+                if error.category == "poll_conflict":
+                    logger.warning("Telegram acknowledgment polling stopped (HTTP 409). "
+                                   "Check for another getUpdates consumer or an active webhook.")
                     return
-                await self._sleep(max(2, error.retry_after))
+                if error.category in {"authorization", "invalid_chat_or_request"}:
+                    logger.warning("Telegram acknowledgment polling stopped category=%s", error.category)
+                    return
+                self._warn_poll(last_warning, "getUpdates", error.category)
+                failures = min(failures + 1, 5)
+                await self._sleep(max(2 ** failures, error.retry_after))
+
+    def _warn_poll(self, last_warning: dict[str, float], method: str, category: str):
+        key = f"{method}:{category}"
+        now = self._clock()
+        if key not in last_warning or now - last_warning[key] >= POLL_WARNING_INTERVAL_SECONDS:
+            logger.warning("Telegram callback polling issue method=%s category=%s", method, category)
+            last_warning[key] = now
